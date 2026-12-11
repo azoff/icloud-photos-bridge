@@ -1,0 +1,98 @@
+# iCloud Photos <-> Immich, on one machine. See README.md.
+#
+#   icloudpd     downloads the iCloud library into ${PHOTOS_DIR}/icloud and
+#                checks for new photos every ICLOUD_INTERVAL seconds
+#   immich-*     shows that folder (read-only, as an external library) in the
+#                web UI and the mobile apps, and takes the phone's uploads
+#
+# Immich services follow Immich's own docker-compose.yml for IMMICH_VERSION.
+name: icloud-photos
+
+services:
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-v3.4.2}
+    volumes:
+      - ${PHOTOS_DIR:?}/immich:/data
+      - ${PHOTOS_DIR:?}/icloud:/mnt/icloud:ro
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      DB_HOSTNAME: database
+      DB_USERNAME: postgres
+      DB_PASSWORD: ${DB_PASSWORD:?}
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: redis
+    ports:
+      # LAN and this machine; the public URL goes through the TLS proxy.
+      - ${IMMICH_PORT:-2283}:2283
+    networks: [default, proxy]
+    depends_on: [redis, database]
+    restart: unless-stopped
+    healthcheck:
+      disable: false
+
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-v3.4.2}
+    volumes:
+      - model-cache:/cache
+    environment:
+      MACHINE_LEARNING_MODEL_REVISION: v2
+    restart: unless-stopped
+    healthcheck:
+      disable: false
+
+  redis:
+    image: docker.io/valkey/valkey:9@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd
+    healthcheck:
+      test: redis-cli ping | grep -q PONG || exit 1
+    restart: unless-stopped
+
+  database:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+      POSTGRES_USER: postgres
+      POSTGRES_DB: immich
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - ${PHOTOS_DIR:?}/postgres:/var/lib/postgresql/data
+    shm_size: 128mb
+    restart: unless-stopped
+    healthcheck:
+      disable: false
+
+  icloudpd:
+    image: icloudpd/icloudpd:${ICLOUDPD_VERSION:-1.36.0}
+    user: ${PUID:-1000}:${PGID:-1000}
+    command:
+      - icloudpd
+      - --username=${ICLOUD_USERNAME:?}
+      - --directory=/data
+      - --cookie-directory=/config
+      # The edited version where there is one, else the original.
+      - --size=adjusted
+      - --folder-structure={:%Y/%m}
+      - --skip-created-before=${ICLOUD_SINCE:-1970-01-01}
+      - --watch-with-interval=${ICLOUD_INTERVAL:-1800}
+      # Sign-in (password, then the 2FA code) happens in a small web UI with
+      # no password of its own: published on this machine only.
+      - --password-provider=webui
+      - --mfa-provider=webui
+      - --webui-api
+      - --no-progress-bar
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${PHOTOS_DIR:?}/icloud:/data
+      - ${PHOTOS_DIR:?}/state/icloudpd:/config
+    ports:
+      - 127.0.0.1:${ICLOUDPD_WEBUI_PORT:-8080}:8080
+    restart: unless-stopped
+
+volumes:
+  model-cache:
+
+networks:
+  # The TLS proxy's network, so it can reach immich-server by name.
+  proxy:
+    name: ${PROXY_NETWORK:-nuc_default}
+    external: true
