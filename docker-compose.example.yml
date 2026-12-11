@@ -1,9 +1,9 @@
 # iCloud Photos <-> Immich, on one machine. See README.md.
 #
-#   icloudpd     downloads the iCloud library into ${PHOTOS_DIR}/icloud and
-#                checks for new photos every ICLOUD_INTERVAL seconds
-#   immich-*     shows that folder (read-only, as an external library) in the
-#                web UI and the mobile apps, and takes the phone's uploads
+#   icloud-photos-sync  mirrors the iCloud library into ${PHOTOS_DIR}/library
+#                       every ICLOUD_SCHEDULE (cron)
+#   immich-*            shows its _All-Photos folder (read-only, as an external
+#                       library) in the web UI and the mobile apps
 #
 # Immich services follow Immich's own docker-compose.yml for IMMICH_VERSION.
 name: icloud-photos
@@ -13,7 +13,7 @@ services:
     image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-v3.4.2}
     volumes:
       - ${PHOTOS_DIR:?}/immich:/data
-      - ${PHOTOS_DIR:?}/icloud:/mnt/icloud:ro
+      - ${PHOTOS_DIR:?}/library:/mnt/icloud:ro
       - /etc/localtime:/etc/localtime:ro
     environment:
       DB_HOSTNAME: database
@@ -60,32 +60,26 @@ services:
     healthcheck:
       disable: false
 
-  icloudpd:
-    image: icloudpd/icloudpd:${ICLOUDPD_VERSION:-1.36.0}
+  # Mirrors the whole iCloud library (no date filter: size PHOTOS_DIR for all of
+  # it, or let it stop when the disk fills). Its web UI shows sync status and
+  # takes the 2FA code when the trust token runs out (~30 days); it has no
+  # password of its own, so it is published on this machine only.
+  icloud-photos-sync:
+    image: steilerdev/icloud-photos-sync:${ICPS_VERSION:-5.0.2}
     user: ${PUID:-1000}:${PGID:-1000}
-    command:
-      - icloudpd
-      - --username=${ICLOUD_USERNAME:?}
-      - --directory=/data
-      - --cookie-directory=/config
-      # The edited version where there is one, else the original.
-      - --size=adjusted
-      - --folder-structure={:%Y/%m}
-      - --skip-created-before=${ICLOUD_SINCE:-1970-01-01}
-      - --watch-with-interval=${ICLOUD_INTERVAL:-1800}
-      # Sign-in (password, then the 2FA code) happens in a small web UI with
-      # no password of its own: published on this machine only.
-      - --password-provider=webui
-      - --mfa-provider=webui
-      - --webui-api
-      - --no-progress-bar
+    command: ["daemon"]
     environment:
+      APPLE_ID_USER_FILE: /secrets/user
+      APPLE_ID_PWD_FILE: /secrets/password
+      SCHEDULE: ${ICLOUD_SCHEDULE:-0 */6 * * *}
+      MAX_RETRIES: "2"
+      LOG_TO_CLI: "true"
       TZ: ${TZ:-UTC}
     volumes:
-      - ${PHOTOS_DIR:?}/icloud:/data
-      - ${PHOTOS_DIR:?}/state/icloudpd:/config
+      - ${PHOTOS_DIR:?}/library:/opt/icloud-photos-library
+      - ${PHOTOS_DIR:?}/state/icloud-photos-sync:/secrets:ro
     ports:
-      - 127.0.0.1:${ICLOUDPD_WEBUI_PORT:-8080}:8080
+      - 127.0.0.1:${ICPS_WEBUI_PORT:-8090}:80
     restart: unless-stopped
 
 volumes:
