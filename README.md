@@ -9,12 +9,15 @@ Your iCloud Photos library on an Android phone, through a self-hosted
 | **phone → iCloud** | *(next)* Photos you put in one folder on the phone are backed up to Immich by its app, then uploaded to iCloud Photos. |
 | **Shared albums** | *(next)* Each iCloud shared album you're in shows up as an Immich album. |
 
-Everything runs from [`compose.yml`](compose.yml). Immich's services follow
-Immich's own compose file for the pinned version.
+[`docker-compose.example.yml`](docker-compose.example.yml) runs it all. Immich's
+services follow Immich's own compose file for the pinned version. The services
+only use published images (Immich's, icloudpd's, and this repo's once the
+upload service lands), so a deployment needs no checkout: copy the services into
+your own compose file and keep the secrets in its `.env`.
 
 ## Run it
 
-1. `cp .env.example .env` and fill it in. `PHOTOS_DIR` needs room for the
+1. Copy `docker-compose.example.yml` and `.env.example` (as `.env`), and fill it in. `PHOTOS_DIR` needs room for the
    library plus about 15% for Immich's thumbnails and video previews.
 2. Create the folders, owned by `PUID`:
    `mkdir -p $PHOTOS_DIR/{icloud,immich,postgres,state/icloudpd}`
