@@ -1,0 +1,170 @@
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime, timezone
+
+from icloud_uploader.config import Config
+from icloud_uploader.icloud import NeedsLogin, seed_trust_token
+from icloud_uploader.service import Uploader
+from icloud_uploader.store import Store
+
+LIB = "library-1"
+
+
+def asset(i, *, library=None, taken="2026-12-12T10:00:00Z", created="2026-12-12T11:00:00Z",
+          checksum=None, visibility="timeline", trashed=False):
+    return {"id": f"a{i}", "libraryId": library, "fileCreatedAt": taken, "createdAt": created,
+            "checksum": checksum or f"sum{i}", "originalFileName": f"PXL_{i}.jpg",
+            "visibility": visibility, "isTrashed": trashed}
+
+
+class FakeImmich:
+    def __init__(self, assets):
+        self.assets = assets
+        self.archived = []
+        self.since = []
+
+    def created_since(self, since):
+        self.since.append(since)
+        return [a for a in self.assets if datetime.fromisoformat(a["createdAt"].replace("Z", "+00:00")) > since]
+
+    def with_checksum(self, checksum):
+        return [a for a in self.assets if a["checksum"] == checksum]
+
+    def download(self, asset_id, dest):
+        with open(dest, "w") as f:
+            f.write(asset_id)
+
+    def archive(self, ids):
+        self.archived += ids
+
+
+class FakeICloud:
+    def __init__(self):
+        self.api = object()
+        self.sent = []
+        self.fail = {}
+
+    def redact(self, text):
+        return text
+
+    def upload(self, path):
+        name = os.path.basename(path)
+        if name in self.fail:
+            raise self.fail[name]
+        self.sent.append(name)
+        return f"icloud-{name}", False
+
+
+class UploaderTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.config = Config(
+            immich_url="http://immich", immich_api_key="k", apple_id_file="", password_file="",
+            state_dir=self.dir.name, upload_since=datetime(2026, 12, 12, tzinfo=timezone.utc),
+            poll_seconds=1, dedupe=True, shared_trust_token_file=None, max_attempts=2,
+        )
+        self.store = Store(os.path.join(self.dir.name, "db"))
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def make(self, assets):
+        self.immich, self.icloud = FakeImmich(assets), FakeICloud()
+        return Uploader(self.config, self.immich, self.icloud, self.store)
+
+    def test_sends_only_phone_backups_taken_since_the_start_date(self):
+        u = self.make([
+            asset(1),                                   # phone, new: send
+            asset(2, taken="2026-11-01T00:00:00Z"),     # phone, before the start date
+            asset(3, library=LIB),                      # iCloud library file
+            asset(4, visibility="hidden"),              # motion-photo video part
+            asset(5, trashed=True),
+        ])
+        u.cycle()
+        self.assertEqual(self.icloud.sent, ["PXL_1.jpg"])
+
+    def test_sends_each_photo_once(self):
+        u = self.make([asset(1)])
+        u.cycle()
+        u.cycle()
+        self.assertEqual(self.icloud.sent, ["PXL_1.jpg"])
+        self.assertEqual(self.store.counts()["uploaded"], 1)
+
+    def test_later_scans_only_ask_for_newer_backups_with_overlap(self):
+        u = self.make([asset(1, created="2026-12-12T11:00:00Z")])
+        u.cycle()
+        u.cycle()
+        self.assertEqual(self.immich.since[-1], datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc))
+
+    def test_archives_the_phone_copy_once_icloud_copy_is_in_immich(self):
+        u = self.make([asset(1)])
+        u.cycle()
+        self.assertEqual(self.immich.archived, [])          # iCloud copy not synced back yet
+        self.immich.assets.append(asset(9, library=LIB, checksum="sum1"))
+        self.store.db.execute("UPDATE asset SET checked_at = 0")
+        u.cycle()
+        self.assertEqual(self.immich.archived, ["a1"])
+        u.cycle()
+        self.assertEqual(self.immich.archived, ["a1"])     # once
+
+    def test_skips_upload_when_icloud_already_has_the_file(self):
+        u = self.make([asset(1), asset(9, library=LIB, checksum="sum1")])
+        u.cycle()
+        self.assertEqual(self.icloud.sent, [])
+        self.assertEqual(self.immich.archived, ["a1"])
+
+    def test_dedupe_off_never_archives(self):
+        self.config = Config(**{**self.config.__dict__, "dedupe": False})
+        u = self.make([asset(1), asset(9, library=LIB, checksum="sum1")])
+        u.cycle()
+        self.assertEqual(self.immich.archived, [])
+
+    def test_failures_retry_then_give_up_without_blocking_others(self):
+        u = self.make([asset(1), asset(2)])
+        self.icloud.fail["PXL_1.jpg"] = RuntimeError("boom")
+        u.cycle()
+        self.assertEqual(self.icloud.sent, ["PXL_2.jpg"])
+        self.store.db.execute("UPDATE asset SET next_try = 0")
+        u.cycle()
+        self.assertEqual(self.store.counts().get("failed"), 1)
+        self.assertEqual(os.listdir(u.tmp), [])          # no downloads left behind
+
+    def test_auth_errors_force_a_new_sign_in(self):
+        u = self.make([asset(1)])
+        self.icloud.fail["PXL_1.jpg"] = RuntimeError("HTTP 421 Misdirected")
+        u.cycle()
+        self.assertIsNone(self.icloud.api)
+
+    def test_needs_login_stops_the_cycle(self):
+        u = self.make([asset(1)])
+        self.icloud.fail["PXL_1.jpg"] = NeedsLogin("2FA")
+        with self.assertRaises(NeedsLogin):
+            u.cycle()
+        self.assertEqual(self.store.counts().get("pending"), 1)  # still queued
+
+    def test_without_upload_since_starts_from_first_run(self):
+        self.config = Config(**{**self.config.__dict__, "upload_since": None})
+        u = self.make([asset(1, taken="2020-01-01T00:00:00Z", created="2030-01-01T00:00:00Z")])
+        u.cycle()
+        self.assertEqual(self.icloud.sent, [])
+        self.assertIsNotNone(self.store.setting("first_run"))
+
+
+class TrustTokenTest(unittest.TestCase):
+    def test_seeds_and_updates_pyicloud_session(self):
+        with tempfile.TemporaryDirectory() as d:
+            icps = os.path.join(d, "icps.json")
+            with open(icps, "w") as f:
+                json.dump({"trustToken": "T1"}, f)
+            self.assertTrue(seed_trust_token(d, "me@example.com", icps))
+            self.assertFalse(seed_trust_token(d, "me@example.com", icps))
+            path = os.path.join(d, "session", "meexamplecom.session")
+            with open(path) as f:
+                self.assertEqual(json.load(f)["trust_token"], "T1")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,174 @@
+"""Phone backups in Immich → iCloud Photos, then one copy per photo in Immich.
+
+Each cycle:
+1. Find photos and videos the Immich app backed up (assets in no library) taken
+   on or after the start date, and queue them.
+2. Upload what's queued to iCloud. If an Immich library already holds the same
+   file (same checksum), iCloud has it: skip the upload.
+3. Once icloud-photos-sync brings iCloud's copy into an Immich library, archive
+   the phone copy, so the timeline shows each photo once. iCloud returns
+   uploaded files byte for byte, so the checksums match. Archiving hides,
+   never deletes, and the Immich app still sees the photo as backed up.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import time
+from datetime import datetime, timedelta, timezone
+
+from .config import Config
+from .icloud import ICloud, NeedsLogin
+from .immich import Immich
+from .store import Store
+
+log = logging.getLogger(__name__)
+
+AUTH_ERROR = re.compile(r"2FA|Login|Auth|\b(401|421|450)\b", re.I)
+
+
+def _when(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def is_phone_upload(asset: dict) -> bool:
+    return asset.get("libraryId") is None and not asset.get("isTrashed") and asset.get("visibility", "timeline") == "timeline"
+
+
+class Uploader:
+    def __init__(self, config: Config, immich: Immich, icloud: ICloud, store: Store):
+        self.config = config
+        self.immich = immich
+        self.icloud = icloud
+        self.store = store
+        self.tmp = os.path.join(config.state_dir, "tmp")
+        os.makedirs(self.tmp, exist_ok=True)
+
+    # 1. queue ---------------------------------------------------------------
+
+    def start_date(self) -> datetime:
+        if self.config.upload_since:
+            return self.config.upload_since
+        first = self.store.setting("first_run")
+        if first is None:
+            first = datetime.now(timezone.utc).isoformat()
+            self.store.set_setting("first_run", first)
+            log.info("UPLOAD_SINCE unset: sending photos taken from now on")
+        return _when(first)
+
+    def scan(self) -> int:
+        since = self.start_date()
+        # Backups added since the last scan, with an hour's overlap; the first
+        # scan looks back to the start date.
+        mark = self.store.setting("scanned_until")
+        added_after = (_when(mark) - timedelta(hours=1)) if mark else since
+        newest = mark
+        queued = 0
+        for asset in self.immich.created_since(added_after):
+            created = asset.get("createdAt")
+            if created and (newest is None or _when(created) > _when(newest)):
+                newest = created
+            if not is_phone_upload(asset) or self.store.known(asset["id"]):
+                continue
+            if _when(asset["fileCreatedAt"]) < since:
+                continue
+            self.store.add(asset["id"], asset["checksum"], asset["originalFileName"])
+            queued += 1
+        if newest:
+            self.store.set_setting("scanned_until", newest)
+        return queued
+
+    # 2. upload --------------------------------------------------------------
+
+    def in_library(self, checksum: str) -> list[dict]:
+        return [a for a in self.immich.with_checksum(checksum) if a.get("libraryId") and not a.get("isTrashed")]
+
+    def upload_due(self) -> int:
+        done = 0
+        for row in self.store.due():
+            if self.in_library(row.checksum):
+                # Already in iCloud (and synced back): nothing to send.
+                self.store.uploaded(row.immich_id, None, duplicate=True)
+                done += 1
+                continue
+            path = os.path.join(self.tmp, os.path.basename(row.file_name))
+            try:
+                self.immich.download(row.immich_id, path)
+                icloud_id, duplicate = self.icloud.upload(path)
+            except NeedsLogin:
+                raise
+            except Exception as e:  # noqa: BLE001 - one bad file mustn't stop the rest
+                err = self.icloud.redact(f"{type(e).__name__}: {e}")
+                if AUTH_ERROR.search(err):
+                    self.icloud.api = None  # sign in again next time
+                n = self.store.failed_attempt(row.immich_id, err, self.config.max_attempts)
+                log.warning("%s: upload failed (attempt %d/%d): %s", row.file_name, n, self.config.max_attempts, err)
+                continue
+            finally:
+                if os.path.exists(path):
+                    os.remove(path)
+            self.store.uploaded(row.immich_id, icloud_id, duplicate)
+            log.info("%s: %s", row.file_name, "already in iCloud" if duplicate else "uploaded to iCloud")
+            done += 1
+        return done
+
+    # 3. one copy per photo --------------------------------------------------
+
+    def dedupe(self) -> int:
+        if not self.config.dedupe:
+            return 0
+        archived = 0
+        # Recheck each phone copy at most every half hour.
+        for row in self.store.to_dedupe(older_than=time.time() - 1800):
+            if self.in_library(row.checksum):
+                self.immich.archive([row.immich_id])
+                self.store.archived(row.immich_id)
+                log.info("%s: iCloud's copy is in Immich; archived the phone copy", row.file_name)
+                archived += 1
+            else:
+                self.store.checked(row.immich_id)
+        return archived
+
+    # ------------------------------------------------------------------------
+
+    def cycle(self) -> dict[str, int]:
+        return {"queued": self.scan(), "uploaded": self.upload_due(), "archived": self.dedupe()}
+
+    def heartbeat(self) -> None:
+        with open(os.path.join(self.config.state_dir, "heartbeat"), "w") as f:
+            f.write(str(time.time()))
+
+    def logged_in_at(self) -> float:
+        """When the `login` command last succeeded (it touches this file)."""
+        try:
+            return os.path.getmtime(os.path.join(self.config.state_dir, "login-done"))
+        except OSError:
+            return 0.0
+
+    def run_forever(self) -> None:
+        login_wait_until = 0.0
+        while True:
+            try:
+                if login_wait_until and self.logged_in_at() > login_wait_until - 6 * 3600:
+                    log.info("login done; resuming uploads")
+                    login_wait_until = 0.0
+                    self.icloud.api = None
+                if time.time() >= login_wait_until:
+                    stats = self.cycle()
+                    if any(stats.values()):
+                        log.info("cycle: %s; totals: %s", stats, self.store.counts())
+                else:
+                    # No iCloud until someone runs `login`, but keep the
+                    # phone-copy cleanup going.
+                    self.scan()
+                    self.dedupe()
+            except NeedsLogin as e:
+                log.error("%s. Run: docker compose run --rm <this service> login", e)
+                # Don't sign in again (and send Apple 2FA prompts) for a while.
+                login_wait_until = time.time() + 6 * 3600
+            except Exception as e:  # noqa: BLE001
+                log.exception("cycle failed: %s", self.icloud.redact(str(e)))
+            self.heartbeat()
+            time.sleep(self.config.poll_seconds)
