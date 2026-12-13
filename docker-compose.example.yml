@@ -72,15 +72,14 @@ services:
     user: ${PUID:-1000}:${PGID:-1000}
     command: ["daemon"]
     environment:
-      APPLE_ID_USER_FILE: /secrets/user
-      APPLE_ID_PWD_FILE: /secrets/password
+      APPLE_ID_USER: ${APPLE_ID_USER:?}
+      APPLE_ID_PWD: ${APPLE_ID_PWD:?}
       SCHEDULE: ${ICLOUD_SCHEDULE:-0 */6 * * *}
       MAX_RETRIES: "2"
       LOG_TO_CLI: "true"
       TZ: ${TZ:-UTC}
     volumes:
       - ${PHOTOS_DIR:?}/library:/opt/icloud-photos-library
-      - ${PHOTOS_DIR:?}/state/icloud-photos-sync:/secrets:ro
     ports:
       - 127.0.0.1:${ICPS_WEBUI_PORT:-8090}:80
     restart: unless-stopped
@@ -93,14 +92,13 @@ services:
     environment:
       IMMICH_URL: http://immich-server:2283
       IMMICH_API_KEY: ${IMMICH_API_KEY:?}
-      APPLE_ID_USER_FILE: /secrets/user
-      APPLE_ID_PWD_FILE: /secrets/password
+      APPLE_ID_USER: ${APPLE_ID_USER:?}
+      APPLE_ID_PWD: ${APPLE_ID_PWD:?}
       UPLOAD_SINCE: ${UPLOAD_SINCE:-}
       # Share icloud-photos-sync's trust token (one 2FA renewal for both):
       # SHARED_TRUST_TOKEN_FILE: /icps/.icloud-photos-sync
     volumes:
       - ${PHOTOS_DIR:?}/state/icloud-uploader:/state
-      - ${PHOTOS_DIR:?}/state/icloud-photos-sync:/secrets:ro
       # - ${PHOTOS_DIR:?}/library/.icloud-photos-sync:/icps/.icloud-photos-sync:ro
     depends_on:
       - immich-server

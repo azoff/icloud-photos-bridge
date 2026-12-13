@@ -18,8 +18,8 @@ def _date(value: str | None) -> datetime | None:
 class Config:
     immich_url: str
     immich_api_key: str
-    apple_id_file: str
-    password_file: str
+    apple_id: str
+    apple_password: str
     state_dir: str
     # Only photos and videos taken on or after this are sent to iCloud.
     # Unset: those taken on or after the uploader's first run.
@@ -39,8 +39,8 @@ class Config:
         return cls(
             immich_url=e.get("IMMICH_URL", "http://immich-server:2283").rstrip("/"),
             immich_api_key=e.get("IMMICH_API_KEY") or _read(e.get("IMMICH_API_KEY_FILE")),
-            apple_id_file=e.get("APPLE_ID_USER_FILE", "/secrets/user"),
-            password_file=e.get("APPLE_ID_PWD_FILE", "/secrets/password"),
+            apple_id=e.get("APPLE_ID_USER") or _read(e.get("APPLE_ID_USER_FILE")),
+            apple_password=e.get("APPLE_ID_PWD") or _read(e.get("APPLE_ID_PWD_FILE")),
             state_dir=e.get("STATE_DIR", "/state"),
             upload_since=_date(e.get("UPLOAD_SINCE")),
             poll_seconds=int(e.get("POLL_SECONDS", "300")),

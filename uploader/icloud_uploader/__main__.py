@@ -11,7 +11,7 @@ import logging
 import os
 import sys
 
-from .config import Config, _read
+from .config import Config
 from .icloud import ICloud
 from .immich import Immich
 from .service import Uploader
@@ -32,7 +32,7 @@ def main(argv: list[str]) -> int:
         print(store.counts())
         return 0
 
-    icloud = ICloud(_read(config.apple_id_file), _read(config.password_file), config.state_dir,
+    icloud = ICloud(config.apple_id, config.apple_password, config.state_dir,
                     config.shared_trust_token_file)
 
     if cmd == "login":

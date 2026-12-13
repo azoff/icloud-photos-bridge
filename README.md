@@ -21,9 +21,8 @@ your own compose file and keep the secrets in its `.env`.
    it in. `PHOTOS_DIR` needs room for the whole library plus about 15% for
    Immich's thumbnails and video previews: icloud-photos-sync has no date filter.
 2. Create the folders, owned by `PUID`:
-   `mkdir -p $PHOTOS_DIR/{library,immich,postgres,state/icloud-photos-sync}`,
-   then put the Apple ID and password in `state/icloud-photos-sync/user` and
-   `.../password` (mode 600; one line each, no trailing newline needed).
+   `mkdir -p $PHOTOS_DIR/{library,immich,postgres,state}`; the Apple ID and
+   password go in `.env` (`APPLE_ID_USER`, `APPLE_ID_PWD`).
 3. `docker compose up -d`
 4. **Sign in to iCloud once.** The first sync asks for the 2FA code in
    icloud-photos-sync's web UI, published on this machine only

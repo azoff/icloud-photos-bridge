@@ -61,7 +61,7 @@ class UploaderTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.config = Config(
-            immich_url="http://immich", immich_api_key="k", apple_id_file="", password_file="",
+            immich_url="http://immich", immich_api_key="k", apple_id="", apple_password="",
             state_dir=self.dir.name, upload_since=datetime(2026, 12, 12, tzinfo=timezone.utc),
             poll_seconds=1, dedupe=True, shared_trust_token_file=None, max_attempts=2,
         )
