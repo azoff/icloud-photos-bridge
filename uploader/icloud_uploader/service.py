@@ -4,11 +4,13 @@ Each cycle:
 1. Find photos and videos the Immich app backed up (assets in no library) taken
    on or after the start date, and queue them.
 2. Upload what's queued to iCloud. If an Immich library already holds the same
-   file (same checksum), iCloud has it: skip the upload.
+   file, iCloud has it: skip the upload.
 3. Once icloud-photos-sync brings iCloud's copy into an Immich library, archive
-   the phone copy, so the timeline shows each photo once. iCloud returns
-   uploaded files byte for byte, so the checksums match. Archiving hides,
-   never deletes, and the Immich app still sees the photo as backed up.
+   that copy, so each photo shows once: the Immich app always shows the phone's
+   own copy, so that is the one to keep. Archiving hides, never deletes.
+
+Immich checksums library files by path, not content, so the two copies are
+matched by type, file size and time taken (iCloud returns uploads byte for byte).
 """
 
 from __future__ import annotations
@@ -19,12 +21,17 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 
+import requests
+
 from .config import Config
 from .icloud import ICloud, NeedsLogin
 from .immich import Immich
 from .store import Store
 
 log = logging.getLogger(__name__)
+
+# iCloud may round the time taken; the file size does the real matching
+TAKEN_SLACK = timedelta(minutes=1)
 
 AUTH_ERROR = re.compile(r"2FA|Login|Auth|\b(401|421|450)\b", re.I)
 
@@ -82,13 +89,28 @@ class Uploader:
 
     # 2. upload --------------------------------------------------------------
 
-    def in_library(self, checksum: str) -> list[dict]:
-        return [a for a in self.immich.with_checksum(checksum) if a.get("libraryId") and not a.get("isTrashed")]
+    def library_twins(self, asset_id: str) -> list[dict]:
+        """iCloud's copies, in an Immich library, of a phone backup."""
+        try:
+            phone = self.immich.asset(asset_id)
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code in (400, 404):
+                return []  # the phone copy is gone
+            raise
+        size = (phone.get("exifInfo") or {}).get("fileSizeInByte")
+        if not size or phone.get("isTrashed"):
+            return []
+        taken = _when(phone["fileCreatedAt"])
+        return [
+            a for a in self.immich.taken_between(taken - TAKEN_SLACK, taken + TAKEN_SLACK)
+            if a.get("libraryId") and not a.get("isTrashed") and a.get("type") == phone.get("type")
+            and (a.get("exifInfo") or {}).get("fileSizeInByte") == size
+        ]
 
     def upload_due(self) -> int:
         done = 0
         for row in self.store.due():
-            if self.in_library(row.checksum):
+            if self.library_twins(row.immich_id):
                 # Already in iCloud (and synced back): nothing to send.
                 self.store.uploaded(row.immich_id, None, duplicate=True)
                 done += 1
@@ -122,10 +144,11 @@ class Uploader:
         archived = 0
         # Recheck each phone copy at most every half hour.
         for row in self.store.to_dedupe(older_than=time.time() - 1800):
-            if self.in_library(row.checksum):
-                self.immich.archive([row.immich_id])
+            twins = [a["id"] for a in self.library_twins(row.immich_id) if a.get("visibility", "timeline") == "timeline"]
+            if twins:
+                self.immich.archive(twins)
                 self.store.archived(row.immich_id)
-                log.info("%s: iCloud's copy is in Immich; archived the phone copy", row.file_name)
+                log.info("%s: iCloud's copy is in Immich; archived it", row.file_name)
                 archived += 1
             else:
                 self.store.checked(row.immich_id)

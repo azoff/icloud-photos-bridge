@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS asset (
   icloud_id     TEXT,
   duplicate     INTEGER NOT NULL DEFAULT 0,
   uploaded_at   REAL,
-  -- set once the phone copy is archived because iCloud's copy is in Immich
+  -- set once iCloud's copy is in Immich and archived, leaving the phone copy
   archived_at   REAL,
   checked_at    REAL NOT NULL DEFAULT 0
 );

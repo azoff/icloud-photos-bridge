@@ -6,7 +6,7 @@ Your iCloud Photos library on an Android phone, through a self-hosted
 | | |
 | --- | --- |
 | **iCloud → phone** | [icloud-photos-sync](https://github.com/steilerDev/icloud-photos-sync) mirrors the library into a folder every 6 hours. Immich shows its `_All-Photos` folder, read-only, as an external library: thumbnails and previews load on demand in the Immich app, full resolution when you open one. |
-| **phone → iCloud** | The Immich app backs up the phone's camera folder; `icloud-uploader` sends each new photo and video to iCloud Photos at full resolution, with [pyicloud](https://github.com/timlaing/pyicloud). When icloud-photos-sync brings iCloud's copy back, the uploader archives the phone copy in Immich, so each photo shows once. |
+| **phone → iCloud** | The Immich app backs up the phone's camera folder; `icloud-uploader` sends each new photo and video to iCloud Photos at full resolution, with [pyicloud](https://github.com/timlaing/pyicloud). When icloud-photos-sync brings iCloud's copy back, the uploader archives that copy in Immich, so each photo shows once (the app keeps showing the phone's own). |
 | **Shared albums** | *(next)* Each iCloud shared album you're in shows up as an Immich album. |
 
 [`docker-compose.example.yml`](docker-compose.example.yml) runs it all. Immich's
@@ -50,7 +50,7 @@ your own compose file and keep the secrets in its `.env`.
   disk later and the next sync carries on.
 - Nothing in iCloud is ever deleted or changed by the sync (`--remote-delete`
   stays off). The uploader only adds; in Immich it only archives (never
-  deletes) phone copies that iCloud's copy duplicates. `DEDUPE=false` turns
+  deletes) iCloud's copies of phone backups. `DEDUPE=false` turns
   that off.
 - The uploader keeps its own trusted session by default. Set
   `SHARED_TRUST_TOKEN_FILE` (see the compose example) to sign in with

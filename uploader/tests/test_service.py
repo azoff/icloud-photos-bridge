@@ -12,11 +12,22 @@ from icloud_uploader.store import Store
 LIB = "library-1"
 
 
+def when(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
 def asset(i, *, library=None, taken="2026-12-12T10:00:00Z", created="2026-12-12T11:00:00Z",
-          checksum=None, visibility="timeline", trashed=False):
+          size=None, kind="IMAGE", visibility="timeline", trashed=False):
+    # Immich checksums library files by path, so the two copies never share one.
     return {"id": f"a{i}", "libraryId": library, "fileCreatedAt": taken, "createdAt": created,
-            "checksum": checksum or f"sum{i}", "originalFileName": f"PXL_{i}.jpg",
+            "checksum": f"sum{i}", "originalFileName": f"PXL_{i}.jpg", "type": kind,
+            "exifInfo": {"fileSizeInByte": size or 1000 + i},
             "visibility": visibility, "isTrashed": trashed}
+
+
+def icloud_copy(i, of, **kw):
+    """iCloud's copy, synced back into the library, of phone backup ``of``."""
+    return asset(i, library=LIB, size=1000 + of, **kw)
 
 
 class FakeImmich:
@@ -29,8 +40,11 @@ class FakeImmich:
         self.since.append(since)
         return [a for a in self.assets if datetime.fromisoformat(a["createdAt"].replace("Z", "+00:00")) > since]
 
-    def with_checksum(self, checksum):
-        return [a for a in self.assets if a["checksum"] == checksum]
+    def asset(self, asset_id):
+        return next(a for a in self.assets if a["id"] == asset_id)
+
+    def taken_between(self, start, end):
+        return [a for a in self.assets if start <= when(a["fileCreatedAt"]) <= end]
 
     def download(self, asset_id, dest):
         with open(dest, "w") as f:
@@ -98,26 +112,38 @@ class UploaderTest(unittest.TestCase):
         u.cycle()
         self.assertEqual(self.immich.since[-1], datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc))
 
-    def test_archives_the_phone_copy_once_icloud_copy_is_in_immich(self):
+    def test_archives_icloud_copy_once_it_is_in_immich(self):
         u = self.make([asset(1)])
         u.cycle()
         self.assertEqual(self.immich.archived, [])          # iCloud copy not synced back yet
-        self.immich.assets.append(asset(9, library=LIB, checksum="sum1"))
+        self.immich.assets.append(icloud_copy(9, of=1))
         self.store.db.execute("UPDATE asset SET checked_at = 0")
         u.cycle()
-        self.assertEqual(self.immich.archived, ["a1"])
+        self.assertEqual(self.immich.archived, ["a9"])     # the phone copy stays
         u.cycle()
-        self.assertEqual(self.immich.archived, ["a1"])     # once
+        self.assertEqual(self.immich.archived, ["a9"])     # once
 
-    def test_skips_upload_when_icloud_already_has_the_file(self):
-        u = self.make([asset(1), asset(9, library=LIB, checksum="sum1")])
+    def test_icloud_copy_matches_by_type_size_and_time_taken(self):
+        u = self.make([
+            asset(1),
+            asset(7, library=LIB, size=999),                                      # other size
+            icloud_copy(8, of=1, kind="VIDEO"),                                   # other type
+            icloud_copy(9, of=1, taken="2026-12-12T11:00:00Z"),                   # taken an hour apart
+            icloud_copy(10, of=1, taken="2026-12-12T10:00:30Z"),                  # the copy
+        ])
         u.cycle()
         self.assertEqual(self.icloud.sent, [])
-        self.assertEqual(self.immich.archived, ["a1"])
+        self.assertEqual(self.immich.archived, ["a10"])
+
+    def test_skips_upload_when_icloud_already_has_the_file(self):
+        u = self.make([asset(1), icloud_copy(9, of=1)])
+        u.cycle()
+        self.assertEqual(self.icloud.sent, [])
+        self.assertEqual(self.immich.archived, ["a9"])
 
     def test_dedupe_off_never_archives(self):
         self.config = Config(**{**self.config.__dict__, "dedupe": False})
-        u = self.make([asset(1), asset(9, library=LIB, checksum="sum1")])
+        u = self.make([asset(1), icloud_copy(9, of=1)])
         u.cycle()
         self.assertEqual(self.immich.archived, [])
 

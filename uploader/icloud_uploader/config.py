@@ -25,8 +25,8 @@ class Config:
     # Unset: those taken on or after the uploader's first run.
     upload_since: datetime | None
     poll_seconds: int
-    # Archive the phone's copy in Immich once iCloud's copy of the same file is
-    # in an Immich library, so each photo shows once.
+    # Archive iCloud's copy in Immich once it is in an Immich library, so each
+    # photo shows once.
     dedupe: bool
     # icloud-photos-sync's state file: when set, its trust token seeds this
     # uploader's sign-in, so one 2FA renewal serves both.

@@ -42,8 +42,14 @@ class Immich:
             nxt = data.get("nextPage")
             page = int(nxt) if nxt else None
 
-    def with_checksum(self, checksum: str) -> list[dict[str, Any]]:
-        return self._search({"checksum": checksum, "withDeleted": False, "size": 50})["items"]
+    def asset(self, asset_id: str) -> dict[str, Any]:
+        r = self.http.get(f"{self.url}/assets/{asset_id}", timeout=60)
+        r.raise_for_status()
+        return r.json()
+
+    def taken_between(self, start: datetime, end: datetime) -> list[dict[str, Any]]:
+        body = {"takenAfter": start.isoformat(), "takenBefore": end.isoformat(), "withExif": True, "withDeleted": False, "size": 200}
+        return self._search(body)["items"]
 
     def download(self, asset_id: str, dest: str) -> None:
         with self.http.get(f"{self.url}/assets/{asset_id}/original", stream=True, timeout=(10, 600)) as r:
