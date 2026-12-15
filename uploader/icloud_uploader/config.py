@@ -32,6 +32,11 @@ class Config:
     # uploader's sign-in, so one 2FA renewal serves both.
     shared_trust_token_file: str | None
     max_attempts: int
+    # Mirror iCloud Photos into this folder (icloud-photos-sync's layout) every
+    # download_minutes, on the same Apple session. Unset: no downloads.
+    download_dir: str | None = None
+    download_minutes: int = 60
+    download_dry_run: bool = False
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -44,10 +49,19 @@ class Config:
             state_dir=e.get("STATE_DIR", "/state"),
             upload_since=_date(e.get("UPLOAD_SINCE")),
             poll_seconds=int(e.get("POLL_SECONDS", "300")),
-            dedupe=e.get("DEDUPE", "true").lower() not in ("0", "false", "no", "off"),
+            dedupe=_flag(e.get("DEDUPE"), True),
             shared_trust_token_file=e.get("SHARED_TRUST_TOKEN_FILE") or None,
             max_attempts=int(e.get("MAX_ATTEMPTS", "5")),
+            download_dir=e.get("DOWNLOAD_DIR") or None,
+            download_minutes=int(e.get("DOWNLOAD_MINUTES", "60")),
+            download_dry_run=_flag(e.get("DOWNLOAD_DRY_RUN"), False),
         )
+
+
+def _flag(value: str | None, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    return value.lower() not in ("0", "false", "no", "off")
 
 
 def _read(path: str | None) -> str:

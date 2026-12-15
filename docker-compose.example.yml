@@ -1,12 +1,11 @@
 # iCloud Photos <-> Immich, on one machine. See README.md.
 #
-#   icloud-photos-sync  mirrors the iCloud library into ${PHOTOS_DIR}/library
-#                       every ICLOUD_SCHEDULE (cron)
-#   immich-*            shows its _All-Photos folder (read-only, as an external
-#                       library) in the web UI and the mobile apps
-#   icloud-uploader     sends what the Immich app backs up from the phone to
-#                       iCloud Photos, then archives the phone copy once
-#                       iCloud's copy is back in Immich (one copy per photo)
+#   icloud-uploader     mirrors the iCloud library into ${PHOTOS_DIR}/library,
+#                       and sends what the Immich app backs up from the phone
+#                       to iCloud Photos, then archives iCloud's copy once it
+#                       is back in Immich (one copy per photo)
+#   immich-*            shows the library's _All-Photos folder (read-only, as
+#                       an external library) in the web UI and the mobile apps
 #
 # Immich services follow Immich's own docker-compose.yml for IMMICH_VERSION.
 name: icloud-photos
@@ -63,31 +62,10 @@ services:
     healthcheck:
       disable: false
 
-  # Mirrors the whole iCloud library (no date filter: size PHOTOS_DIR for all of
-  # it, or let it stop when the disk fills). Its web UI shows sync status and
-  # takes the 2FA code when the trust token runs out (~30 days); it has no
-  # password of its own, so it is published on this machine only.
-  icloud-photos-sync:
-    image: steilerdev/icloud-photos-sync:${ICPS_VERSION:-5.0.2}
-    user: ${PUID:-1000}:${PGID:-1000}
-    command: ["daemon"]
-    environment:
-      APPLE_ID_USER: ${APPLE_ID_USER:?}
-      APPLE_ID_PWD: ${APPLE_ID_PWD:?}
-      SCHEDULE: ${ICLOUD_SCHEDULE:-0 */6 * * *}
-      MAX_RETRIES: "2"
-      LOG_TO_CLI: "true"
-      TZ: ${TZ:-UTC}
-    volumes:
-      - ${PHOTOS_DIR:?}/library:/opt/icloud-photos-library
-    ports:
-      - 127.0.0.1:${ICPS_WEBUI_PORT:-8090}:80
-    restart: unless-stopped
-
-  # Phone backups in Immich -> iCloud Photos. First sign-in, and again when
-  # Apple asks for a code (~30 days): docker compose run --rm icloud-uploader login
+  # iCloud Photos <-> Immich on one Apple session. First sign-in, and again
+  # when Apple asks for a code: docker compose run --rm icloud-uploader login
   icloud-uploader:
-    image: ghcr.io/azoff/icloud-photos-uploader:${UPLOADER_VERSION:-0.1}
+    image: ghcr.io/azoff/icloud-photos-uploader:${UPLOADER_VERSION:-0.2}
     user: ${PUID:-1000}:${PGID:-1000}
     environment:
       IMMICH_URL: http://immich-server:2283
@@ -95,11 +73,12 @@ services:
       APPLE_ID_USER: ${APPLE_ID_USER:?}
       APPLE_ID_PWD: ${APPLE_ID_PWD:?}
       UPLOAD_SINCE: ${UPLOAD_SINCE:-}
-      # Share icloud-photos-sync's trust token (one 2FA renewal for both):
-      # SHARED_TRUST_TOKEN_FILE: /icps/.icloud-photos-sync
+      DOWNLOAD_DIR: /library
+      DOWNLOAD_MINUTES: ${DOWNLOAD_MINUTES:-60}
+      TZ: ${TZ:-UTC}
     volumes:
       - ${PHOTOS_DIR:?}/state/icloud-uploader:/state
-      # - ${PHOTOS_DIR:?}/library/.icloud-photos-sync:/icps/.icloud-photos-sync:ro
+      - ${PHOTOS_DIR:?}/library:/library
     depends_on:
       - immich-server
     restart: unless-stopped

@@ -61,3 +61,12 @@ class Immich:
     def archive(self, asset_ids: list[str]) -> None:
         r = self.http.put(f"{self.url}/assets", json={"ids": asset_ids, "visibility": "archive"}, timeout=60)
         r.raise_for_status()
+
+    def scan_libraries(self) -> int:
+        """Ask Immich to rescan its external libraries; returns how many."""
+        r = self.http.get(f"{self.url}/libraries", timeout=60)
+        r.raise_for_status()
+        ids = [lib["id"] for lib in r.json()]
+        for library_id in ids:
+            self.http.post(f"{self.url}/libraries/{library_id}/scan", timeout=60).raise_for_status()
+        return len(ids)

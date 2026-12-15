@@ -79,6 +79,21 @@ class ICloud:
         self.api = api
         return api
 
+    def libraries(self) -> dict:
+        if self.api is None:
+            self.connect()
+        return self.api.photos.libraries
+
+    def fetch(self, url: str, path: str) -> None:
+        """Stream one iCloud download link to a file."""
+        if self.api is None:
+            self.connect()
+        with self.api.session.get(url, stream=True, timeout=(30, 300)) as r:
+            r.raise_for_status()
+            with open(path, "wb") as f:
+                for chunk in r.iter_content(1 << 20):
+                    f.write(chunk)
+
     def upload(self, path: str) -> tuple[str | None, bool]:
         """Upload one file into the main library: (iCloud record id, already there)."""
         if self.api is None:

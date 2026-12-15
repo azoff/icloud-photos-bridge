@@ -5,9 +5,12 @@ Each cycle:
    on or after the start date, and queue them.
 2. Upload what's queued to iCloud. If an Immich library already holds the same
    file, iCloud has it: skip the upload.
-3. Once icloud-photos-sync brings iCloud's copy into an Immich library, archive
+3. Once the downloader brings iCloud's copy into an Immich library, archive
    that copy, so each photo shows once: the Immich app always shows the phone's
    own copy, so that is the one to keep. Archiving hides, never deletes.
+
+Every DOWNLOAD_MINUTES it also mirrors iCloud Photos into DOWNLOAD_DIR (see
+downloader.py), on the same Apple session, so Apple sees one sign-in.
 
 Immich checksums library files by path, not content, so the two copies are
 matched by type, file size and time taken (iCloud returns uploads byte for byte).
@@ -24,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from .config import Config
+from .downloader import Downloader, held_back_message, summary
 from .icloud import ICloud, NeedsLogin
 from .immich import Immich
 from .store import Store
@@ -52,6 +56,11 @@ class Uploader:
         self.store = store
         self.tmp = os.path.join(config.state_dir, "tmp")
         os.makedirs(self.tmp, exist_ok=True)
+        self.downloader = (
+            Downloader(config.download_dir, icloud.fetch, dry_run=config.download_dry_run)
+            if config.download_dir else None
+        )
+        self.next_download = 0.0
 
     # 1. queue ---------------------------------------------------------------
 
@@ -154,10 +163,41 @@ class Uploader:
                 self.store.checked(row.immich_id)
         return archived
 
+    # 4. iCloud -> local library ----------------------------------------------
+
+    def download(self) -> int:
+        if self.downloader is None or time.time() < self.next_download:
+            return 0
+        self.next_download = time.time() + self.config.download_minutes * 60
+        try:
+            result = self.downloader.run(self.icloud.libraries())
+        except NeedsLogin:
+            raise
+        except Exception as e:  # noqa: BLE001 - downloads failing mustn't stop uploads
+            err = self.icloud.redact(f"{type(e).__name__}: {e}")
+            if AUTH_ERROR.search(err):
+                self.icloud.api = None
+            log.error("iCloud download failed: %s", err)
+            self.next_download = time.time() + 15 * 60
+            return 0
+        if result.skipped_types:
+            log.warning("skipped unknown file types: %s", ", ".join(sorted(result.skipped_types)))
+        message = held_back_message(result)
+        if message:
+            log.error(message)
+        if result.changed and not self.downloader.dry_run:
+            try:
+                self.immich.scan_libraries()
+            except requests.RequestException as e:
+                log.warning("couldn't ask Immich to rescan its libraries: %s", e)
+        if result.changed or self.downloader.dry_run:
+            log.info("iCloud download: %s%s", summary(result), " (dry run)" if self.downloader.dry_run else "")
+        return result.downloaded
+
     # ------------------------------------------------------------------------
 
     def cycle(self) -> dict[str, int]:
-        return {"queued": self.scan(), "uploaded": self.upload_due(), "archived": self.dedupe()}
+        return {"queued": self.scan(), "uploaded": self.upload_due(), "downloaded": self.download(), "archived": self.dedupe()}
 
     def heartbeat(self) -> None:
         with open(os.path.join(self.config.state_dir, "heartbeat"), "w") as f:

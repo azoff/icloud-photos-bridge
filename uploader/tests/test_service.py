@@ -53,6 +53,10 @@ class FakeImmich:
     def archive(self, ids):
         self.archived += ids
 
+    def scan_libraries(self):
+        self.scans = getattr(self, "scans", 0) + 1
+        return 1
+
 
 class FakeICloud:
     def __init__(self):
@@ -69,6 +73,14 @@ class FakeICloud:
             raise self.fail[name]
         self.sent.append(name)
         return f"icloud-{name}", False
+
+    def libraries(self):
+        if isinstance(self.fail.get("libraries"), Exception):
+            raise self.fail["libraries"]
+        return {"root": type("Library", (), {"all": []})()}
+
+    def fetch(self, url, path):
+        raise AssertionError("nothing to fetch")
 
 
 class UploaderTest(unittest.TestCase):
@@ -190,6 +202,35 @@ class TrustTokenTest(unittest.TestCase):
             with open(path) as f:
                 self.assertEqual(json.load(f)["trust_token"], "T1")
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+
+
+class DownloadHookTest(UploaderTest):
+    def make_downloading(self, **kw):
+        from dataclasses import replace
+        self.config = replace(self.config, download_dir=os.path.join(self.dir.name, "lib"), **kw)
+        return self.make([])
+
+    def test_download_runs_on_its_schedule_only(self):
+        u = self.make_downloading(download_minutes=60)
+        calls = []
+        u.downloader.run = lambda libs: calls.append(libs) or __import__("icloud_uploader.downloader", fromlist=["Result"]).Result()
+        u.cycle()
+        u.cycle()
+        self.assertEqual(len(calls), 1)
+
+    def test_download_failure_does_not_stop_uploads(self):
+        u = self.make_downloading()
+        self.icloud.fail["libraries"] = RuntimeError("Apple said no")
+        self.immich.assets.append(asset(1))
+        with self.assertLogs("icloud_uploader.service", "ERROR"):
+            u.cycle()
+        self.assertEqual(self.icloud.sent, ["PXL_1.jpg"])
+
+    def test_no_download_dir_means_no_downloads(self):
+        u = self.make([])
+        self.assertIsNone(u.downloader)
+        self.assertEqual(u.download(), 0)
 
 
 if __name__ == "__main__":
